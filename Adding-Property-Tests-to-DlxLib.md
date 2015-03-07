@@ -9,30 +9,30 @@ I wrote [DlxLib](https://github.com/taylorjg/DlxLib) a couple of years ago and i
 Given a matrix of 0s and 1s, DlxLib can find all solutions where a solution consists of a subset of the rows of the matrix such that each column contains exactly one 1. For example, the following matrix has 3 solutions:
 
 ```
-Row 0:	{1, 0, 0, 0},
-Row 1:	{0, 1, 1, 0},
-Row 2:	{1, 0, 0, 1},
-Row 3:	{0, 0, 1, 1},
-Row 4:	{0, 1, 0, 0},
+Row 0:	{1, 0, 0, 0}
+Row 1:	{0, 1, 1, 0}
+Row 2:	{1, 0, 0, 1}
+Row 3:	{0, 0, 1, 1}
+Row 4:	{0, 1, 0, 0}
 Row 5:	{0, 0, 1, 0}
 ```
 
 Here are the solutions:
 
 ```
-Row 0:	{1, 0, 0, 0},
-Row 3:	{0, 0, 1, 1},
-Row 4:	{0, 1, 0, 0},
+Row 0:	{1, 0, 0, 0}
+Row 3:	{0, 0, 1, 1}
+Row 4:	{0, 1, 0, 0}
 ```
 
 ```
-Row 1:	{0, 1, 1, 0},
-Row 2:	{1, 0, 0, 1},
+Row 1:	{0, 1, 1, 0}
+Row 2:	{1, 0, 0, 1}
 ```
 
 ```
-Row 2:	{1, 0, 0, 1},
-Row 4:	{0, 1, 0, 0},
+Row 2:	{1, 0, 0, 1}
+Row 4:	{0, 1, 0, 0}
 Row 5:	{0, 0, 1, 0}
 ```
 
@@ -152,7 +152,127 @@ public void ExactCoverProblemsWithNoSolutionsTest()
 
 ## Matrices with a single solution
 
-TODO
+Next, I wanted to generate random matrices with exactly one solution. To do this, I randomly pick the number of rows
+that the solution will be spread over. Then, for each column, I randomly pick the solution row that will contain the 1.
+I then hide the solution rows in a large sea of rows containing all 0s. I then check that DlxLib finds exactly one solution
+and that the solution is correct.
+
+Here is the code for the main generator:
+
+```C#
+private static Gen<int[,]> GenMatrixOfIntWithSingleSolution()
+{
+    return
+        from numCols in Any.IntBetween(2, 20)
+        from solution in GenSolution(numCols)
+        from numRows in Any.IntBetween(solution.Count, solution.Count * 5)
+        from matrix in Any.Value(0).MakeListOfLength(numCols).MakeListOfLength(numRows)
+        from randomRowIdxs in GenExtensions.PickValues(solution.Count, Enumerable.Range(0, numRows))
+        select PokeSolutionRowsIntoMatrix(matrix, solution, randomRowIdxs).To2DArray();
+}
+```
+
+<code>GenSolution</code> generates a random solution with <code>numCols</code> columns and split across a
+random number of rows. I then use <code>GenExtensions.PickValues</code>, part of my [FsCheckUtils](http://www.nuget.org/packages/FsCheckUtils),
+to randomly choose the locations in the larger matrix of all zeros at which to distribute the solution rows.
+
+Here is the code generate a random solution:
+
+```C#
+private static Gen<List<List<int>>> GenSolution(int numCols)
+{
+    return
+        from numSolutionRows in Any.IntBetween(1, Math.Min(5, numCols))
+        from solutionRows in GenSolutionRows(numCols, numSolutionRows)
+        select solutionRows;
+}
+```
+
+I first randomly choose the number of rows that will comprise the solution from the range 1 to 5 inclusive.
+However, the upper bound needs to be reduced if the number of columns is less than 5. I then use
+<code>GenSolutionRows</code> to generate the solution rows.
+
+Here is the code that generates the solution rows:  
+
+```C#
+private static Gen<List<List<int>>> GenSolutionRows(int numCols, int numSolutionRows)
+{
+    return
+        from solutionRows in Any.Value(0).MakeListOfLength(numCols).MakeListOfLength(numSolutionRows)
+        from randomRowIdxs in Any.IntBetween(0, numSolutionRows - 1).MakeListOfLength(numCols)
+        select RandomlySprinkleOnesIntoSolutionRows(solutionRows, randomRowIdxs);
+}
+```
+
+I initially generate the given number of rows with the given number of columns and set all the values to 0.
+Then, for each column, I randomly choose which solution row will contain the 1. I then use the following
+auxiliary function to store the 1s in the chosen places: 
+
+```C#
+private static List<List<int>> RandomlySprinkleOnesIntoSolutionRows(
+    List<List<int>> solutionRows,
+    IEnumerable<int> randomRowIdxs,
+    int startIdx = 0)
+{
+    var colIndex = startIdx;
+    foreach (var randomRowIdx in randomRowIdxs) solutionRows[randomRowIdx][colIndex++] = 1;
+    return solutionRows;
+}
+```
+
+The last step of <code>GenMatrixOfIntWithSingleSolution</code> uses the following auxiliary function
+to store the solution rows in the larger matrix of 0s:
+
+```C#
+private static List<List<int>> PokeSolutionRowsIntoMatrix(
+    List<List<int>> matrix,
+    IReadOnlyList<List<int>> solutionRows,
+    IEnumerable<int> randomRowIdxs)
+{
+    var fromIdx = 0;
+    foreach (var toIdx in randomRowIdxs) matrix[toIdx] = solutionRows[fromIdx++];
+    return matrix;
+}
+```
+
+A typical randomly generated matrix with one solution looks like this:
+
+```
+[[0; 0; 0; 1; 1; 1; 0; 1; 0; 0; 0; 0; 0; 0; 1; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 0; 1; 0; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [1; 1; 1; 0; 0; 0; 1; 0; 0; 1; 1; 0; 1; 0; 0; 1]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]]
+```
+
+Here is the test that uses <code>GenMatrixOfIntWithSingleSolution</code>
+to generate random matrices and checks that DlxLib finds exactly one solution
+and that the solution is correct: 
+
+```C#
+[Test]
+public void ExactCoverProblemsWithSingleSolutionTest()
+{
+    Func<int, string> makeLabel = numSolutions => string.Format(
+        "Expected exactly one solution but got {0}",
+        numSolutions);
+
+    var arbMatrix = Arb.fromGen(GenMatrixOfIntWithSingleSolution());
+
+    var property = Prop.forAll(arbMatrix, FSharpFunc<int[,], Property>.FromConverter(matrix =>
+    {
+        var solutions = new Dlx().Solve(matrix).ToList();
+        var p1 = PropExtensions.Label(solutions.Count() == 1, makeLabel(solutions.Count()));
+        var p2 = CheckSolutions(solutions, matrix);
+        return PropExtensions.And(p1, p2);
+    }));
+
+    Check.One(Config, property);
+}
+```
+
+I discuss <code>CheckSolutions</code> later.
 
 
 ## Matrices with multiple solutions
