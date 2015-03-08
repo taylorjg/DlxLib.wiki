@@ -277,7 +277,255 @@ I discuss <code>CheckSolutions</code> later.
 
 ## Matrices with multiple solutions
 
-TODO
+Next, I wanted to be able to generate random matrices with a given number of solutions.
+The obvious approach would be to use <code>GenSolution</code> to generate multiple solutions.
+However, the problem with this approach is that subsets of the rows from the various solutions may
+also combine together to form additional unwanted solutions. I needed to find a way to avoid
+this interference between sets of solution rows.
+
+The answer was to partition the width of the matrix. For example, lets say that the matrix
+width has been randomly chosen to be 15 columns and we want the matrix to have 2 solutions
+where the first solution has 2 rows and the second solution has 3 rows.
+Say I choose random partition lengths that add up to 15 e.g. 6 and 9. So, the first solution will
+contain random values in the first 6 columns and filler values elsewhere.
+The second solution will contain random values in the last 9 columns and filler values elsewhere.
+The filler values need to be 1s for the first row of a solution and 0s for the other rows of a solution.
+Here is an example:
+
+```
+First solution, Row 0:	{x, x, x, x, x, x, 1, 1, 1, 1, 1, 1, 1, 1, 1} 
+First solution, Row 1:	{x, x, x, x, x, x, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+```
+
+```
+Second solution, Row 0:	{1, 1, 1, 1, 1, 1, y, y, y, y, y, y, y, y, y}
+Second solution, Row 1:	{0, 0, 0, 0, 0, 0, y, y, y, y, y, y, y, y, y}
+Second solution, Row 2:	{0, 0, 0, 0, 0, 0, y, y, y, y, y, y, y, y, y}
+```
+
+In the first solution, the 'x's denote the columns in which we need to randomly sprinkle
+our 1s ensuring that each column contains exactly one 1 as usual. Similarly, in the second
+solution, the 'y's denote the columns in which we need to randomly sprinkle our 1s.
+The filler values ensure that the sets of solution rows do not interfere with each other.
+
+However, there is a remaining subtlety that needs to be handled. We need to disallow the random part
+(the 'x's and 'y's above) from being all 0s otherwise the following situation can occur
+where the two indicated rows form an additional unwanted solution:
+
+```
+First solution, Row 0:	{0, 0, 0, 0, 1, 1, 1, 1}	<--
+First solution, Row 1:	{0, 1, 0, 1, 0, 0, 0, 0}
+First solution, Row 2:	{0, 0, 0, 0, 0, 0, 0, 0}
+First solution, Row 3:	{1, 0, 1, 0, 0, 0, 0, 0}
+```
+
+```
+Second solution, Row 0:	{1, 1, 1, 1, 0, 0, 0, 0}	<--
+Second solution, Row 1:	{0, 0, 0, 0, 0, 1, 1, 1}
+Second solution, Row 2:	{0, 0, 0, 0, 1, 0, 0, 0}
+```
+
+This is the main method that generates the random matrices:
+
+```C#
+private static Gen<int[,]> GenMatrixOfIntWithMultipleSolutions(int numSolutions)
+{
+    return
+        from numCols in Any.IntBetween(numSolutions, numSolutions * 10)
+        from partitions in GenPartitions(numCols, numSolutions)
+        from solutions in GenPartitionedSolutions(numCols, partitions)
+        let combinedSolutions = CombineSolutions(solutions)
+        from numRows in Any.IntBetween(combinedSolutions.Count, combinedSolutions.Count * 5)
+        from matrix in Any.Value(0).MakeListOfLength(numCols).MakeListOfLength(numRows)
+        from randomRowIdxs in GenExtensions.PickValues(combinedSolutions.Count, Enumerable.Range(0, numRows))
+        select PokeSolutionRowsIntoMatrix(matrix, combinedSolutions, randomRowIdxs).To2DArray();
+}
+```
+
+The key parts are the calls to <code>GenPartitions</code> and <code>GenPartitionedSolutions</code>.
+<code>GenPartitions</code> randomly chooses the lengths of the partitions and then creates a
+sequence of Tuples (pairs of ints specifying the start index and one-after-the-end index of each partition)
+to describe the chosen partitions. In the example above,
+we wanted to partition 15 columns for 2 solutions with one being 6 columns wide and the other
+being 9 columns wide. The sequence of tuples would thus look like (0, 6), (6, 15). 
+   
+```C#
+private static Gen<IEnumerable<Tuple<int, int>>> GenPartitions(int numCols, int numSolutions)
+{
+    return
+        from partitionLengths in GenPartitionLengths(numCols, numSolutions)
+        select MakePartitions(partitionLengths);
+}
+
+private static Gen<IEnumerable<int>> GenPartitionLengths(int numCols, int numSolutions)
+{
+    return
+        from partitionLengths in Any.IntBetween(1, numCols / 2).MakeListOfLength(numSolutions - 1)
+        let sum = partitionLengths.Sum()
+        where sum < numCols
+        select partitionLengths.Concat(new[] { numCols - sum });
+}
+
+private static IEnumerable<Tuple<int, int>> MakePartitions(IEnumerable<int> partitionLengths)
+{
+    var currentStartIdx = 0;
+
+    return partitionLengths.Select(partitionLength =>
+    {
+        var tuple = Tuple.Create(currentStartIdx, currentStartIdx + partitionLength);
+        currentStartIdx += partitionLength;
+        return tuple;
+    });
+}
+```
+
+Having randomly chosen the partitions, we can then generate the solutions.
+<code>GenPartitionedSolutions</code> invokes <code>GenPartitionedSolution</code> for
+each partition. This results in an enumerable of generators of solutions with the type
+<code>IEnumerable&lt;Gen&lt;List&lt;List&lt;int&gt;&gt;&gt;&gt;</code>.
+We can pass this enumerable to the Fluent API's <code>Any.SequenceOf</code>
+which converts a sequence of generators of values
+into a generator of a list of values. In our case, it converts a sequence of solution generators
+into a generator of a list of solutions.
+
+```C#
+private static Gen<List<List<List<int>>>> GenPartitionedSolutions(int numCols, IEnumerable<Tuple<int, int>> partitions)
+{
+    return Any.SequenceOf(partitions.Select(partition =>
+    {
+        var startIdx = partition.Item1;
+        var endIdx = partition.Item2;
+        return GenPartitionedSolution(numCols, startIdx, endIdx);
+    }));
+}
+```
+
+<code>GenPartitionedSolution</code> is very similar to <code>GenSolution</code> that we saw earlier
+except that it uses <code>GenPartitionedSolutionRows</code> instead of <code>GenSolutionRows</code> to
+generate rows for the solution.
+
+```C#
+private static Gen<List<List<int>>> GenPartitionedSolution(int numCols, int startIdx, int endIdx)
+{
+    return
+        from numSolutionRows in Any.IntBetween(1, Math.Min(5, endIdx - startIdx))
+        from solutionRows in GenPartitionedSolutionRows(numCols, startIdx, endIdx, numSolutionRows)
+        select solutionRows;
+}
+```
+
+<code>GenPartitionedSolutionRows</code> is very similar to <code>GenSolutionRows</code>.
+The differences are:
+
+1. We use <code>InitPartitionedSolutionRows</code> to initialise the solution rows with the
+   correct filler values. The sections of each solution row that will eventually contain
+   random 0s and 1s are initially set to all 0s.
+   
+2. We have an extra line of code that ensures that the randomly
+   picked <code>randomRowIdxs</code> covers all the solution rows to handle the subtlety
+   referred to above - we don't allow the random part of any generated solution row to
+   be all 0s.
+
+```C#
+private static Gen<List<List<int>>> GenPartitionedSolutionRows(int numCols, int startIdx, int endIdx, int numSolutionRows)
+{
+    return
+        from solutionRows in Any.Value(InitPartitionedSolutionRows(numCols, startIdx, endIdx, numSolutionRows))
+        from randomRowIdxs in Any.IntBetween(0, numSolutionRows - 1).MakeListOfLength(endIdx - startIdx)
+        where Enumerable.Range(0, numSolutionRows).All(randomRowIdxs.Contains)
+        select RandomlySprinkleOnesIntoSolutionRows(solutionRows, randomRowIdxs, startIdx);
+}
+```
+
+<code>InitPartitionedSolutionRows</code> initialises all the solution rows for a partitioned solution.
+The filler parts are set to the appropriate filler value which means 1s for the first row in a solution
+and 0s for the other rows in a solution. The random part of each solution row is initialised to all 0s.
+The 1s will be randomly sprinkled in later by the caller, i.e. <code>GenPartitionedSolutionRows</code>.
+
+```C#
+private static List<List<int>> InitPartitionedSolutionRows(int numCols, int startIdx, int endIdx, int numSolutionRows)
+{
+    var firstRow = InitPartitionedSolutionFirstRow(numCols, startIdx, endIdx);
+    var otherRows = InitPartitionedSolutionOtherRows(numCols, startIdx, endIdx, numSolutionRows - 1);
+    var combinedRows = new List<List<int>> {firstRow};
+    combinedRows.AddRange(otherRows);
+    return combinedRows;
+}
+
+private static List<int> InitPartitionedSolutionFirstRow(int numCols, int startIdx, int endIdx)
+{
+    return InitPartitionedSolutionRow(numCols, startIdx, endIdx, true);
+}
+
+private static IEnumerable<List<int>> InitPartitionedSolutionOtherRows(int numCols, int startIdx, int endIdx, int numOtherRows)
+{
+    return Enumerable.Range(0, numOtherRows)
+        .Select(_ => InitPartitionedSolutionRow(numCols, startIdx, endIdx, false));
+}
+
+private static List<int> InitPartitionedSolutionRow(int numCols, int startIdx, int endIdx, bool isFirstRow)
+{
+    var fillerValue = (isFirstRow) ? 1 : 0;
+
+    var prefixPartLength = startIdx;
+    var randomPartLength = endIdx - startIdx;
+    var suffixPartLength = numCols - endIdx;
+
+    var prefixPart = Enumerable.Repeat(fillerValue, prefixPartLength);
+    var randomPart = Enumerable.Repeat(0, randomPartLength);
+    var suffixPart = Enumerable.Repeat(fillerValue, suffixPartLength);
+
+    return prefixPart.Concat(randomPart).Concat(suffixPart).ToList();
+}
+```
+
+Here is an example of a matrix generated by <code>GenMatrixOfIntWithMultipleSolutions</code>: 
+
+```
+[[0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [1; 1; 0; 1; 0; 0; 1; 0; 1; 1; 1; 1; 1; 1; 1; 1; 1; 1; 1]
+ [0; 0; 0; 0; 1; 1; 0; 1; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [0; 0; 1; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+ [1; 1; 1; 1; 1; 1; 1; 1; 0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 1]
+ [0; 0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 1; 0; 0; 0; 0; 0; 0; 0]
+ [0; 0; 0; 0; 0; 0; 0; 0; 0; 1; 1; 0; 1; 0; 0; 1; 0; 1; 0]]
+```
+
+Here is the test that uses <code>GenMatrixOfIntWithMultipleSolutions</code>
+to generate random matrices and checks that DlxLib finds the correct number of solutions
+and that the solutions are correct: 
+   
+```C#
+[Test]
+public void ExactCoverProblemsWithMultipleSolutionsTest()
+{
+    var arbNumSolutions = Arb.fromGen(Any.IntBetween(2, 5));
+
+    var property = Prop.forAll(arbNumSolutions, FSharpFunc<int, Property>.FromConverter(numSolutions =>
+    {
+        Func<int, string> makeLabel = actualNumSolutions => string.Format(
+            "Expected exactly {0} solutions but got {1}",
+            numSolutions, actualNumSolutions);
+
+        var arbMatrix = Arb.fromGen(GenMatrixOfIntWithMultipleSolutions(numSolutions));
+
+        return Prop.forAll(arbMatrix, FSharpFunc<int[,], Property>.FromConverter(matrix =>
+        {
+            var solutions = new Dlx().Solve(matrix).ToList();
+            var actualNumSolutions = solutions.Count();
+            var p1 = PropExtensions.Label(actualNumSolutions == numSolutions, makeLabel(actualNumSolutions));
+            var p2 = CheckSolutions(solutions, matrix);
+            return PropExtensions.And(p1, p2);
+        }));
+    }));
+
+    Check.One(Config, property);
+}
+```
 
 
 ## Checking solutions
